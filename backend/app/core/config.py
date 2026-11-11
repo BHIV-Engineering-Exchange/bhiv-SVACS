@@ -19,6 +19,23 @@ class Settings(BaseSettings):
     YOLO_IOU_THRESHOLD: float = float(os.getenv("YOLO_IOU_THRESHOLD", "0.45"))
     YOLO_MAX_DETECTIONS: int = int(os.getenv("YOLO_MAX_DETECTIONS", "100"))
     YOLO_MIN_ACCEPTED_CONFIDENCE: float = float(os.getenv("YOLO_MIN_ACCEPTED_CONFIDENCE", "0.25"))
+    # Detection recovery. The detector is the stock COCO model, which misses
+    # distant, hazy, grainy and low-profile naval hulls, so when it finds
+    # nothing (or, with YOLO_RECOVERY_ALWAYS, on every image) an enhanced,
+    # larger-input and tiled pass is run. A box found only by that pass is
+    # kept only if the classifier is confident about its crop.
+    YOLO_RECOVERY_ENABLED: bool = str(os.getenv("YOLO_RECOVERY_ENABLED", "true")).lower() in ("1", "true", "yes")
+    YOLO_RECOVERY_ALWAYS: bool = str(os.getenv("YOLO_RECOVERY_ALWAYS", "true")).lower() in ("1", "true", "yes")
+    YOLO_RECOVERY_CONFIDENCE: float = float(os.getenv("YOLO_RECOVERY_CONFIDENCE", "0.12"))
+    YOLO_RECOVERY_IMAGE_SIZE: int = int(os.getenv("YOLO_RECOVERY_IMAGE_SIZE", "1280"))
+    YOLO_RECOVERY_MAX_ADDED: int = int(os.getenv("YOLO_RECOVERY_MAX_ADDED", "4"))
+    YOLO_TILE_ROWS: int = int(os.getenv("YOLO_TILE_ROWS", "2"))
+    YOLO_TILE_COLS: int = int(os.getenv("YOLO_TILE_COLS", "3"))
+    YOLO_TILE_OVERLAP: float = float(os.getenv("YOLO_TILE_OVERLAP", "0.25"))
+    # Last resort when no vessel can be localized: classify the whole frame and
+    # report it as an unlocalized (FLAG) result if the classifier is confident.
+    WHOLE_IMAGE_FALLBACK: bool = str(os.getenv("WHOLE_IMAGE_FALLBACK", "true")).lower() in ("1", "true", "yes")
+
     CLASSIFIER_MODEL_PATH: str = os.getenv(
         "CLASSIFIER_MODEL_PATH", DEFAULT_CLASSIFIER_MODEL_PATH
     )

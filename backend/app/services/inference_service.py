@@ -14,6 +14,17 @@ CHANGES vs original:
      from PyTorch Hub, consuming RAM and time. We only need the architecture;
      actual vessel weights come from the local .pth file if it exists.
   5. OOD model (yolov8n.pt) is loaded only if the file is present on disk.
+
+DETECTION RECOVERY (added after client image testing):
+  6. The detector in use is the stock COCO yolov8n.pt, which often finds
+     nothing on distant, hazy, grainy or low-profile naval hulls. detect()
+     now escalates in stages: primary pass -> lower-confidence pass ->
+     recovery pass (contrast-enhanced full frame at a larger input size, plus
+     overlapping tiles) -> whole-frame classification as a last resort.
+  7. A box found only by the recovery pass is accepted only if the vessel
+     classifier is confident about that crop (CLASSIFIER_MIN_CONFIDENCE).
+  8. A result produced by whole-frame classification is marked
+     localization="whole_image" so the API can flag it as less reliable.
 """
 
 import logging
@@ -40,6 +51,16 @@ from app.core.config import settings
 from app.models.schemas import DetectionResult, BoundingBox, TopPrediction
 
 logger = logging.getLogger(__name__)
+
+
+class LocalizedDetectionResult(DetectionResult):
+    """DetectionResult plus how the vessel was located.
+
+    localization is "detector" when YOLO produced the box, or "whole_image"
+    when no box was found and the whole frame was classified instead.
+    """
+
+    localization: str = "detector"
 
 # One global lock prevents duplicate model loading under concurrent requests.
 _init_lock = threading.Lock()
@@ -344,6 +365,147 @@ class InferenceService:
         return label, top_preds[0].confidence / 100.0, top_preds
 
     # ------------------------------------------------------------------
+    # Detection helpers (recovery cascade)
+    # ------------------------------------------------------------------
+
+    def _yolo_candidates(self, image, conf, imgsz, max_det, source, min_conf=None, offset=(0, 0)):
+        """Run one YOLO pass and return (candidates, raw_box_count).
+
+        Each candidate is {"xyxy": [x1, y1, x2, y2], "conf": float, "source": str}.
+        Only the vessel class is kept ("boat" for the COCO model, class 0 for a
+        custom model). offset is added to the coordinates so tile results map
+        back onto the full frame.
+        """
+        res = self.yolo_model.predict(
+            image,
+            conf=conf,
+            iou=settings.YOLO_IOU_THRESHOLD,
+            verbose=False,
+            imgsz=imgsz,
+            max_det=max_det,
+        )[0]
+        raw_count = len(res.boxes)
+        is_coco = len(self.yolo_model.names) == 80
+        out = []
+        for box in res.boxes:
+            box_conf = (
+                float(box.conf.item()) if hasattr(box.conf, "item") else float(box.conf[0].item())
+            )
+            class_id = (
+                int(box.cls.item()) if hasattr(box.cls, "item") else int(box.cls[0].item())
+            )
+            if min_conf is not None and box_conf < min_conf:
+                continue
+            if is_coco and class_id != 8:  # 8 = 'boat' in COCO
+                continue
+            if not is_coco and class_id != 0:  # 0 = 'front_vessel' in custom model
+                continue
+            x1, y1, x2, y2 = box.xyxy[0].tolist()
+            out.append(
+                {
+                    "xyxy": [x1 + offset[0], y1 + offset[1], x2 + offset[0], y2 + offset[1]],
+                    "conf": box_conf,
+                    "source": source,
+                }
+            )
+        return out, raw_count
+
+    @staticmethod
+    def _enhance_for_detection(image: np.ndarray) -> np.ndarray:
+        """Contrast-limited histogram equalisation on luminance, after a very
+        light blur. Helps hazy, flat, low-contrast and grainy photographs
+        without the multi-second cost of full non-local-means denoising."""
+        import cv2
+
+        blurred = cv2.GaussianBlur(image, (3, 3), 0)
+        lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
+        l_channel, a_channel, b_channel = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+        l_channel = clahe.apply(l_channel)
+        return cv2.cvtColor(cv2.merge((l_channel, a_channel, b_channel)), cv2.COLOR_LAB2BGR)
+
+    @staticmethod
+    def _tile_windows(height: int, width: int, rows: int, cols: int, overlap: float):
+        """Overlapping tile windows (x0, y0, x1, y1) covering the whole frame."""
+        tile_w = int(width / (1 + (cols - 1) * (1 - overlap)))
+        tile_h = int(height / (1 + (rows - 1) * (1 - overlap)))
+        step_x = max(1, int(tile_w * (1 - overlap)))
+        step_y = max(1, int(tile_h * (1 - overlap)))
+        windows = []
+        for r in range(rows):
+            y0 = min(r * step_y, height - tile_h)
+            y1 = height if r == rows - 1 else y0 + tile_h
+            for c in range(cols):
+                x0 = min(c * step_x, width - tile_w)
+                x1 = width if c == cols - 1 else x0 + tile_w
+                windows.append((x0, y0, x1, y1))
+        return windows
+
+    def _recovery_candidates(self, image: np.ndarray):
+        """Recovery pass for vessels the normal passes missed: the contrast-
+        enhanced full frame at a larger input size, then overlapping tiles
+        (which magnify distant ships relative to the network input)."""
+        enhanced = self._enhance_for_detection(image)
+        height, width = enhanced.shape[:2]
+        conf = settings.YOLO_RECOVERY_CONFIDENCE
+        found = []
+
+        full, raw = self._yolo_candidates(
+            enhanced, conf, settings.YOLO_RECOVERY_IMAGE_SIZE, settings.YOLO_MAX_DETECTIONS, "recovery"
+        )
+        logger.info("Recovery pass (enhanced, imgsz=%d, conf=%.2f): %d raw, %d vessel boxes.",
+                    settings.YOLO_RECOVERY_IMAGE_SIZE, conf, raw, len(full))
+        found.extend(full)
+
+        windows = self._tile_windows(
+            height, width, settings.YOLO_TILE_ROWS, settings.YOLO_TILE_COLS, settings.YOLO_TILE_OVERLAP
+        )
+        tile_total = 0
+        for x0, y0, x1, y1 in windows:
+            tile = enhanced[y0:y1, x0:x1]
+            boxes, _ = self._yolo_candidates(
+                tile, conf, settings.YOLO_IMAGE_SIZE, settings.YOLO_MAX_DETECTIONS, "recovery",
+                offset=(x0, y0),
+            )
+            tile_total += len(boxes)
+            found.extend(boxes)
+        logger.info("Recovery pass (%d tiles, conf=%.2f): %d vessel boxes.", len(windows), conf, tile_total)
+
+        # Discard slivers that are almost certainly noise.
+        return [
+            c for c in found
+            if (c["xyxy"][2] - c["xyxy"][0]) >= 12 and (c["xyxy"][3] - c["xyxy"][1]) >= 8
+        ]
+
+    @staticmethod
+    def _overlaps(a, b, iou_limit: float = 0.45, contain_limit: float = 0.7) -> bool:
+        ax1, ay1, ax2, ay2 = a
+        bx1, by1, bx2, by2 = b
+        iw = min(ax2, bx2) - max(ax1, bx1)
+        ih = min(ay2, by2) - max(ay1, by1)
+        if iw <= 0 or ih <= 0:
+            return False
+        inter = iw * ih
+        area_a = max(1.0, (ax2 - ax1) * (ay2 - ay1))
+        area_b = max(1.0, (bx2 - bx1) * (by2 - by1))
+        iou = inter / (area_a + area_b - inter)
+        return iou >= iou_limit or inter / min(area_a, area_b) >= contain_limit
+
+    def _merge_candidates(self, primary: list, recovered: list) -> list:
+        """Keep every primary box; add recovery boxes that do not overlap or sit
+        inside an existing box (highest confidence first, capped)."""
+        merged = list(primary)
+        added = 0
+        for cand in sorted(recovered, key=lambda c: c["conf"], reverse=True):
+            if added >= settings.YOLO_RECOVERY_MAX_ADDED:
+                break
+            if any(self._overlaps(cand["xyxy"], m["xyxy"]) for m in merged):
+                continue
+            merged.append(cand)
+            added += 1
+        return merged
+
+    # ------------------------------------------------------------------
     # Main detection entry-point
     # ------------------------------------------------------------------
 
@@ -397,34 +559,43 @@ class InferenceService:
                 )
             ]
 
-        # --- Stage 1: YOLO bounding-box detection ---
+        # --- Stage 1: YOLO bounding-box detection (with recovery cascade) ---
+        # candidates: list of {"xyxy", "conf", "source"}. source "primary" comes
+        # from the normal passes; "recovery" boxes come from the enhanced/tiled
+        # pass and must be confirmed by the classifier (see below).
         try:
-            logger.info("Running YOLO predict (conf=%.2f)...", settings.YOLO_CONFIDENCE_THRESHOLD)
-            results = self.yolo_model.predict(
-                image,
-                conf=settings.YOLO_CONFIDENCE_THRESHOLD,
-                iou=settings.YOLO_IOU_THRESHOLD,
-                verbose=False,
-                imgsz=320 if quick else settings.YOLO_IMAGE_SIZE,
-                max_det=3 if quick else settings.YOLO_MAX_DETECTIONS,
-            )
-            res = results[0]
-            logger.info("YOLO returned %d raw boxes.", len(res.boxes))
+            imgsz = 320 if quick else settings.YOLO_IMAGE_SIZE
+            max_det = 3 if quick else settings.YOLO_MAX_DETECTIONS
+            min_accepted = settings.YOLO_MIN_ACCEPTED_CONFIDENCE
 
-            if len(res.boxes) == 0 and settings.YOLO_USE_FALLBACK:
+            logger.info("Running YOLO predict (conf=%.2f)...", settings.YOLO_CONFIDENCE_THRESHOLD)
+            candidates, raw_count = self._yolo_candidates(
+                image, settings.YOLO_CONFIDENCE_THRESHOLD, imgsz, max_det, "primary", min_conf=min_accepted
+            )
+            logger.info("YOLO returned %d raw boxes.", raw_count)
+
+            if not candidates and settings.YOLO_USE_FALLBACK:
                 logger.info(
                     "No detections at primary threshold — retrying with fallback conf=%.2f",
                     settings.YOLO_FALLBACK_CONFIDENCE_THRESHOLD,
                 )
-                res = self.yolo_model.predict(
-                    image,
-                    conf=settings.YOLO_FALLBACK_CONFIDENCE_THRESHOLD,
-                    iou=settings.YOLO_IOU_THRESHOLD,
-                    verbose=False,
-                    imgsz=320 if quick else settings.YOLO_IMAGE_SIZE,
-                    max_det=3 if quick else settings.YOLO_MAX_DETECTIONS,
-                )[0]
-                logger.info("Fallback YOLO returned %d boxes.", len(res.boxes))
+                candidates, raw_count = self._yolo_candidates(
+                    image, settings.YOLO_FALLBACK_CONFIDENCE_THRESHOLD, imgsz, max_det, "primary",
+                    min_conf=min_accepted,
+                )
+                logger.info("Fallback YOLO returned %d boxes.", raw_count)
+
+            if settings.YOLO_RECOVERY_ENABLED and not quick and (
+                settings.YOLO_RECOVERY_ALWAYS or not candidates
+            ):
+                recovered = self._recovery_candidates(image)
+                before = len(candidates)
+                candidates = self._merge_candidates(candidates, recovered)
+                logger.info(
+                    "Recovery pass added %d candidate box(es) (%d total).",
+                    len(candidates) - before,
+                    len(candidates),
+                )
         except Exception as exc:
             logger.exception("YOLO predict() raised an exception: %s", exc)
             raise RuntimeError(f"YOLO inference failed: {exc}") from exc
@@ -439,30 +610,20 @@ class InferenceService:
         if quick and self.classifier_model is not None:
             quick_label, quick_conf, quick_preds = self.classify_full_image(image)
 
-        for box in res.boxes:
+        # Classify the whole frame once (not once per box). Used as the starting
+        # label for each box, and as the last-resort result if nothing is found.
+        whole_label, whole_conf, whole_preds = "Unknown", 0.0, []
+        if not quick and self.classifier_model is not None:
+            whole_label, whole_conf, whole_preds = self.classify_full_image(image)
+            logger.info("Whole-image classification => %s (%.2f)", whole_label, whole_conf)
+
+        for cand in candidates:
             try:
-                confidence = (
-                    float(box.conf.item())
-                    if hasattr(box.conf, "item")
-                    else float(box.conf[0].item())
-                )
-                class_id = (
-                    int(box.cls.item())
-                    if hasattr(box.cls, "item")
-                    else int(box.cls[0].item())
-                )
+                confidence = cand["conf"]
+                is_recovery = cand["source"] == "recovery"
+                crop_confirmed = False
 
-                if confidence < settings.YOLO_MIN_ACCEPTED_CONFIDENCE:
-                    continue
-
-                # Filter out non-vessel objects
-                is_coco = len(self.yolo_model.names) == 80
-                if is_coco and class_id != 8:  # 8 = 'boat' in COCO
-                    continue
-                elif not is_coco and class_id != 0:  # 0 = 'front_vessel' in custom model
-                    continue
-
-                coords = box.xyxy[0].tolist()
+                coords = list(cand["xyxy"])
                 x_min = int(coords[0])
                 y_min = int(coords[1])
                 x_max = int(coords[2])
@@ -486,27 +647,16 @@ class InferenceService:
                 # --- Stage 2: EfficientNet crop classification ---
                 if not quick and confidence >= CLASSIFICATION_THRESHOLD and self.classifier_model is not None:
                     try:
-                        # The classifier was trained on complete vessel images
-                        # with Resize(256) + CenterCrop(224). Use that same
-                        # distribution as the authoritative prediction.
-                        global_label, global_conf, global_preds = self.classify_full_image(image)
-                        if global_preds:
-                            final_label = global_label
-                            final_conf = global_conf
-                            top_preds = global_preds
+                        # Start from the whole-frame result (Unknown if it is below
+                        # the acceptance threshold). The per-crop classification
+                        # below is the authoritative label for this box.
+                        if whole_preds:
+                            final_label = whole_label
+                            final_conf = whole_conf
+                            top_preds = whole_preds
                             if final_conf < settings.CLASSIFIER_MIN_CONFIDENCE:
-                                logger.info(
-                                    "Classifier confidence %.3f is below the acceptance threshold %.3f; returning Unknown.",
-                                    final_conf,
-                                    settings.CLASSIFIER_MIN_CONFIDENCE,
-                                )
                                 final_label = "Unknown"
                                 final_conf = 0.0
-                            logger.info(
-                                "Whole-image classification => %s (%.2f)",
-                                final_label,
-                                final_conf,
-                            )
 
                         import cv2
 
@@ -573,6 +723,7 @@ class InferenceService:
 
                                 crop_label = crop_preds[0].class_name
                                 crop_conf = crop_preds[0].confidence / 100.0
+                                crop_confirmed = crop_conf >= settings.CLASSIFIER_MIN_CONFIDENCE
 
                                # Use the classification result from THIS vessel crop
                                 final_label = crop_label
@@ -591,6 +742,14 @@ class InferenceService:
                         )
                         # Fall back to whole-image
                         final_label, final_conf, top_preds = self.classify_full_image(image)
+
+                # A box found only by the recovery pass is a weak detection, so it
+                # is accepted only when the classifier is confident about the crop.
+                if is_recovery and not crop_confirmed:
+                    logger.info(
+                        "Recovery box %s dropped: crop not confidently classified.", coords
+                    )
+                    continue
 
                 # --- Whole-image fallback if label is still Unknown ---
                 if not top_preds and self.classifier_model is not None:
@@ -615,17 +774,47 @@ class InferenceService:
                 )
 
                 detections.append(
-                    DetectionResult(
+                    LocalizedDetectionResult(
                         label=final_label,
                         confidence=final_conf,
                         bounding_box=bounding_box,
                         top_predictions=top_preds,
+                        localization="detector",
                     )
                 )
 
             except Exception as exc:
                 logger.exception("Skipping box due to unexpected error: %s", exc)
                 continue
+
+        # --- Last resort: no vessel could be localized ---
+        # Classify the whole frame and report it as an unlocalized result. It is
+        # only returned when the classifier is confident; otherwise the caller
+        # still gets "no detection" and reports Unknown.
+        if (
+            not detections
+            and not quick
+            and settings.WHOLE_IMAGE_FALLBACK
+            and whole_preds
+            and whole_conf >= settings.CLASSIFIER_MIN_CONFIDENCE
+        ):
+            height, width = image.shape[:2]
+            logger.info(
+                "No vessel localized — returning whole-frame classification %s (%.2f) as unlocalized.",
+                whole_label,
+                whole_conf,
+            )
+            detections.append(
+                LocalizedDetectionResult(
+                    label=whole_label,
+                    confidence=whole_conf,
+                    bounding_box=BoundingBox(
+                        x_min=0.0, y_min=0.0, x_max=float(width), y_max=float(height)
+                    ),
+                    top_predictions=whole_preds,
+                    localization="whole_image",
+                )
+            )
 
         logger.info("detect() finished — %d detection(s) returned.", len(detections))
         return detections

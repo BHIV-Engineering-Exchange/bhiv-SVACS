@@ -241,6 +241,7 @@ async def upload_image(
         vessel_class = "Unknown"
         confidence_score = 0.0
         best_detection = None
+        localization = "none"
 
         valid_detections = [
             det
@@ -258,6 +259,7 @@ async def upload_image(
             )
             vessel_class = best_detection.label
             confidence_score = best_detection.confidence
+            localization = getattr(best_detection, "localization", "detector")
             logger.info(
                 "Best detection: class=%s confidence=%.3f", vessel_class, confidence_score
             )
@@ -303,6 +305,25 @@ async def upload_image(
                 "Confidence too low to determine specific vessel class from visual features."
             )
 
+        # A result from whole-frame classification (no vessel box was found) is
+        # reported, but explicitly marked as less reliable.
+        if localization == "whole_image":
+            explanation_list.append(
+                "No vessel could be located in the image, so this result comes from "
+                "classifying the whole frame. It is less reliable than a located "
+                "detection and should be verified."
+            )
+
+        # More than one vessel in the picture: say so, not only the largest one.
+        if len(valid_detections) > 1:
+            explanation_list.append(
+                f"{len(valid_detections)} vessels detected: "
+                + ", ".join(
+                    f"{d.label} ({d.confidence * 100:.0f}%)" for d in valid_detections
+                )
+                + "."
+            )
+
         # ------------------------------------------------------------------
         # Step 5: Pick best OCR text
         # ------------------------------------------------------------------
@@ -328,9 +349,12 @@ async def upload_image(
             "validation_status": (
                 "FLAG"
                 if vessel_class in ("Unknown", "Unknown Vessel Type")
+                or localization == "whole_image"
                 else "OK"
             ),
             "vessel_detected": len(valid_detections) > 0,
+            "vessel_count": len(valid_detections),
+            "localization": localization,
             "vessel_class": vessel_class,
             "confidence_score": confidence_score,
             "ocr_text": ocr_text,
