@@ -1,14 +1,6 @@
 import { NavLink, useLocation } from "react-router-dom";
 import {
-  LayoutDashboard,
-  Activity,
   Radio,
-  Eye,
-  Brain,
-  Flag,
-  Ship,
-  AlertTriangle,
-  Search,
   Database,
   HeartPulse,
   Settings as SettingsIcon,
@@ -21,15 +13,7 @@ import { useEffect, useState } from "react";
 import { useShellStore } from "@/store/shellStore";
 
 const items = [
-  { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/pipeline", label: "Live Pipeline", icon: Activity },
   { to: "/signals", label: "Signals", icon: Radio },
-  { to: "/perception", label: "Perception", icon: Eye },
-  { to: "/intelligence", label: "Intelligence", icon: Brain },
-  { to: "/state", label: "State Engine", icon: Flag },
-  { to: "/vessels", label: "Vessels", icon: Ship },
-  { to: "/alerts", label: "Alerts", icon: AlertTriangle },
-  { to: "/trace", label: "Traces", icon: Search },
   { to: "/bucket", label: "Bucket Status", icon: Database },
   { to: "/health", label: "System Health", icon: HeartPulse },
   { to: "/settings", label: "Settings", icon: SettingsIcon },
@@ -92,11 +76,10 @@ export default function Sidebar() {
 
       <nav className="flex-1 overflow-y-auto px-2 pb-4 lg:px-3">
         <ul className="space-y-0.5">
-          {items.map(({ to, label, icon: Icon, end }) => (
+          {items.map(({ to, label, icon: Icon }) => (
             <li key={to}>
               <NavLink
                 to={to}
-                end={end}
                 title={collapsed ? label : undefined}
                 className={({ isActive }) =>
                   clsx(
