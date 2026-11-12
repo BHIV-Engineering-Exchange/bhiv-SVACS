@@ -4,6 +4,7 @@ import Signals from "./pages/Signals";
 import BucketStatus from "./pages/BucketStatus";
 import SystemHealth from "./pages/SystemHealth";
 import Settings from "./pages/Settings";
+import ModelPreview from "./pages/ModelPreview";
 
 export default function App() {
   return (
@@ -14,6 +15,7 @@ export default function App() {
         <Route path="/bucket" element={<BucketStatus />} />
         <Route path="/health" element={<SystemHealth />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/model-preview" element={<ModelPreview />} />
         <Route path="*" element={<Navigate to="/signals" replace />} />
       </Route>
     </Routes>

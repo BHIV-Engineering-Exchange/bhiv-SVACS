@@ -444,6 +444,12 @@ async def upload_image(
             if i < len(ship_crops):
                 ship_crops[i]["ship_identification"] = det_ship_id
                 ship_crops[i]["pennant_type_check"] = det_pennant_check
+                ship_crops[i]["risk_level"] = get_risk_level(det.label)
+                ship_crops[i]["ocr_text"] = det_ocr_text
+                ship_crops[i]["top_predictions"] = [
+                    {"class": p.class_name, "confidence": p.confidence}
+                    for p in (getattr(det, "top_predictions", None) or [])
+                ]
 
             if i == best_index:
                 result["ship_identification"] = det_ship_id

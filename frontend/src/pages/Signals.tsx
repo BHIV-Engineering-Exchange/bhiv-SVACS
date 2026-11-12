@@ -1,10 +1,8 @@
 import { useEffect, useState, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { adapter } from "@/api/adapter";
 import Panel from "@/components/primitives/Panel";
-import { fmtUtc } from "@/lib/time";
+import ShipResultCard, { ShipResult } from "@/components/results/ShipResultCard";
 import { truncId } from "@/lib/format";
-import { Search, Upload, Loader2, Camera, Image as ImageIcon, File as FileIcon, Scan, X } from "lucide-react";
+import { Upload, Loader2, Camera, Image as ImageIcon, File as FileIcon, Scan, X } from "lucide-react";
 
 import { env } from "@/env";
 
@@ -14,9 +12,6 @@ const API_KEY: string = import.meta.env.VITE_API_KEY ?? "";
 const API_HEADERS: Record<string, string> = API_KEY ? { "X-API-Key": API_KEY } : {};
 
 export default function Signals() {
-  const [q, setQ] = useState("");
-  const [src, setSrc] = useState<"ALL" | "AIS" | "RADAR" | "ACOUSTIC" | "OTHER">("ALL");
-
   const [uploading, setUploading]     = useState(false);
   const [uploadResult, setUploadResult] = useState<any>(null);
   const [uploadError, setUploadError]   = useState<string | null>(null);
@@ -33,6 +28,8 @@ export default function Signals() {
   const [navalHullColor, setNavalHullColor] = useState("");
   const [navalDescription, setNavalDescription] = useState("");
 
+  const [openModelFor, setOpenModelFor] = useState<string | null>(null);
+
   const hasAnyNavalField = Boolean(
     navalLength || navalBeam || navalDisplacement || navalVesselType || navalHullColor || navalDescription
   );
@@ -42,21 +39,6 @@ export default function Signals() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-
-  const sigQ = useQuery({
-    queryKey: ["signals"],
-    queryFn: () => adapter.fetchSignals(),
-    refetchInterval: 3000,
-  });
-
-  const rows = (sigQ.data ?? [])
-    .filter((s) => src === "ALL" || s.source === src)
-    .filter(
-      (s) =>
-        !q ||
-        s.trace_id.toLowerCase().includes(q.toLowerCase()) ||
-        (s.vessel_id ?? "").toLowerCase().includes(q.toLowerCase()),
-    );
 
   const startCamera = async () => {
     setShowUploadMenu(false);
@@ -140,6 +122,7 @@ export default function Signals() {
   function clearAll() {
     setPendingFile(null);
     setPreviewUrl(null);
+    setOpenModelFor(null);
     setUploadResult(null);
     setUploadError(null);
     setNavalLength("");
@@ -156,6 +139,7 @@ export default function Signals() {
 
     setUploadResult(null);
     setUploadError(null);
+    setOpenModelFor(null);
     setUploading(true);
 
     const endpoints = SVACS_API
@@ -200,13 +184,16 @@ export default function Signals() {
         }
       } catch (err: any) {
         lastError = err?.name === "AbortError"
-          ? new Error("Backend image analysis timed out after 150 seconds. Check the Render backend deployment logs.")
+          ? new Error("Backend image analysis timed out after 150 seconds. Check that the SVACS backend is running.")
           : err;
       }
     }
 
     if (successResult !== null) {
       setUploadResult(successResult);
+      // Open the 3D reference model automatically for the first (or only) detected vessel.
+      const firstShip = successResult?.ship_crops?.[0];
+      setOpenModelFor(firstShip?.detection_id ?? (successResult?.vessel_class ? "detection-1" : null));
       if (successResult.explainable_image_base64) {
         setPreviewUrl(`data:image/jpeg;base64,${successResult.explainable_image_base64}`);
       }
@@ -287,6 +274,26 @@ export default function Signals() {
     e.target.value = "";
   }
 
+  // One entry per detected vessel. If the backend returned no crops, fall back to the
+  // overall result so that something is always shown.
+  const ships: ShipResult[] =
+    uploadResult && !uploadResult.isTextOnly
+      ? uploadResult.ship_crops?.length > 0
+        ? uploadResult.ship_crops
+        : [
+            {
+              detection_id: "detection-1",
+              label: uploadResult.vessel_class,
+              confidence: uploadResult.confidence_score ?? 0,
+              risk_level: uploadResult.risk_level,
+              ocr_text: uploadResult.ocr_text,
+              top_predictions: uploadResult.top_predictions,
+              ship_identification: uploadResult.ship_identification,
+              pennant_type_check: uploadResult.pennant_type_check,
+            },
+          ]
+      : [];
+
   const riskColor: Record<string, string> = {
     LOW:      "text-green-400",
     MEDIUM:   "text-yellow-400",
@@ -344,7 +351,7 @@ export default function Signals() {
               )}
             </div>
             <span className="text-xs text-fg-2">
-              JPG, PNG — image will be processed through Samachar Vision Runtime
+              JPG or PNG. The image is analysed locally by the SVACS vision runtime.
             </span>
             <input ref={fileInputRef} type="file" accept="image/*,image/jpeg,image/png,image/webp,image/gif" className="hidden" onChange={handleImageUpload} />
             <input ref={photoLibRef} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
@@ -454,7 +461,7 @@ export default function Signals() {
               {uploading && (
                 <div className="flex items-center gap-2 text-sm text-fg-2">
                   <Loader2 size={14} className="animate-spin" />
-                  {pendingFile ? "Processing through Samachar → SVACS pipeline..." : "Matching against Indian Naval knowledge pack..."}
+                  {pendingFile ? "Analysing image: detection, OCR and classification..." : "Matching against Indian Naval knowledge pack..."}
                 </div>
               )}
 
@@ -465,129 +472,73 @@ export default function Signals() {
               )}
 
               {uploadResult && (
-                <div className="flex flex-col gap-2 rounded border border-line bg-bg-2/40 p-4 text-sm flex-1">
+                <div className="flex flex-1 flex-col gap-3 text-sm">
                   {!uploadResult.isTextOnly && (
                     <>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs uppercase tracking-widest text-fg-2">Vessel Identification</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-line bg-bg-2/40 px-4 py-2">
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-xs">
+                          <span className="uppercase tracking-widest text-fg-2">Analysis</span>
+                          <span className="text-fg-0">
+                            {ships.length} {ships.length === 1 ? "vessel" : "vessels"} detected
+                          </span>
+                          <span className="text-fg-2">
+                            Trace ID <span className="text-accent-cyan">{truncId(uploadResult.trace_id)}</span>
+                          </span>
+                        </div>
                         <span className={`rounded px-2 py-0.5 text-xs font-bold ${validationBg[uploadResult.validation_status] ?? ""}`}>
                           {uploadResult.validation_status}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-6 gap-y-1 font-mono">
-                        <span className="text-fg-2">Ship Type</span>
-                        <span className="font-bold text-fg-0 uppercase">{uploadResult.vessel_class}</span>
+                      {ships.map((ship, i) => (
+                        <ShipResultCard
+                          key={ship.detection_id}
+                          ship={ship}
+                          index={i}
+                          total={ships.length}
+                          show3d={openModelFor === ship.detection_id}
+                          onToggle3d={() =>
+                            setOpenModelFor(openModelFor === ship.detection_id ? null : ship.detection_id)
+                          }
+                          fallbackImageUrl={ships.length === 1 ? previewUrl : null}
+                        />
+                      ))}
 
-                        <span className="text-fg-2">Confidence</span>
-                        <span className="text-fg-0">{(uploadResult.confidence_score * 100).toFixed(1)}%</span>
-
-                        {uploadResult.top_predictions && uploadResult.top_predictions.length > 0 && (
-                          <>
-                            <span className="text-fg-2 mt-2">Top Predictions</span>
-                            <div className="flex flex-col mt-2">
-                              {uploadResult.top_predictions.map((p: any, idx: number) => (
-                                <span key={idx} className="text-fg-1 text-xs">
-                                  {idx + 1}. {p.class} ({Number(p.confidence).toFixed(1)}%)
-                                </span>
-                              ))}
-                            </div>
-                          </>
-                        )}
-
-                        <span className="text-fg-2 mt-2">Risk Level</span>
-                        <span className={`font-bold mt-2 ${riskColor[uploadResult.risk_level] ?? ""}`}>
-                          {uploadResult.risk_level}
-                        </span>
-
-                        <span className="text-fg-2 mt-2">OCR Text</span>
-                        <span className="text-fg-0 mt-2">{uploadResult.ocr_text ?? "—"}</span>
-
-                        <span className="text-fg-2 mt-2">Trace ID</span>
-                        <span className="text-accent-cyan mt-2">{truncId(uploadResult.trace_id)}</span>
-
-                        <span className="text-fg-2 mt-2">Source</span>
-                        <span className="text-fg-0 mt-2">{uploadResult.classification_source ?? "YOLO"}</span>
-                      </div>
-
-                      <div className="mt-2 border-t border-line pt-2">
-                        <p className="text-xs text-fg-2 mb-1">Explanation</p>
-                        <ul className="text-xs text-fg-1 space-y-0.5 list-disc list-inside">
+                      <div className="rounded border border-line bg-bg-2/40 p-4">
+                        <p className="mb-1 text-xs text-fg-2">Explanation</p>
+                        <ul className="list-inside list-disc space-y-0.5 text-xs text-fg-1">
                           {Array.isArray(uploadResult.explanation)
                             ? uploadResult.explanation.map((e: string, i: number) => <li key={i}>{e}</li>)
                             : <li>{uploadResult.explanation}</li>}
                         </ul>
-                      </div>
-
-                      <div className="mt-2 border-t border-line pt-2">
-                        <div className="flex items-center justify-between mb-2">
-                          <p className="text-xs text-fg-2">Detected Ships</p>
-                          <span className="text-xs text-fg-2">{uploadResult.ship_crops?.length ?? 0}</span>
-                        </div>
-                        {uploadResult.ship_crops?.length > 0 ? (
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                            {uploadResult.ship_crops.map((ship: any) => (
-                              <div key={ship.detection_id} className="overflow-hidden rounded border border-line bg-bg-1">
-                                {ship.crop_image_url ? (
-                                  <img
-                                    src={ship.crop_image_url}
-                                    alt={`${ship.label} detection`}
-                                    className="h-32 w-full bg-black object-contain"
-                                  />
-                                ) : (
-                                  <div className="flex h-32 items-center justify-center text-xs text-fg-2">Invalid crop bounds</div>
-                                )}
-                                <div className="space-y-1 p-2 text-xs">
-                                  <div className="flex justify-between gap-2">
-                                    <span className="font-bold text-fg-0 uppercase">{ship.label}</span>
-                                    <span className="text-accent-cyan">{(ship.confidence * 100).toFixed(1)}%</span>
-                                  </div>
-                                  <div className="font-mono text-fg-2">{ship.detection_id}</div>
-                                  <div className="font-mono text-fg-2">
-                                    [{ship.bounding_box.x_min}, {ship.bounding_box.y_min}] - [{ship.bounding_box.x_max}, {ship.bounding_box.y_max}]
-                                  </div>
-                                </div>
-                                {ship.ship_identification && ship.ship_identification.method !== "not_applicable" && (
-                                  <div className="border-t border-line p-2 text-xs">
-                                    {ship.ship_identification.matched ? (
-                                      <p className="text-fg-0">
-                                        <span className="font-bold">{ship.ship_identification.ship_name}</span>
-                                        {" "}({ship.ship_identification.pennant})
-                                      </p>
-                                    ) : (
-                                      <p className="italic text-fg-2">
-                                        Pennant not legible — possible: {ship.ship_identification.roster.map((s: any) => s.name).join(", ")}
-                                      </p>
-                                    )}
-                                    {ship.pennant_type_check?.checked && !ship.pennant_type_check.consistent && (
-                                      <p className="text-red-400 font-bold mt-1">
-                                        Possible misclassification: pennant denotes {ship.pennant_type_check.ocr_implied_type}
-                                      </p>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
+                        {uploadResult.evidence_chain?.length > 0 && (
+                          <div className="mt-3 border-t border-line pt-2">
+                            <p className="mb-1 text-xs text-fg-2">Evidence Chain</p>
+                            <ul className="space-y-0.5 text-xs text-fg-1">
+                              {uploadResult.evidence_chain.map((e: string, i: number) => (
+                                <li key={i} className="flex gap-1">
+                                  <span className="text-accent-cyan">-</span> {e}
+                                </li>
+                              ))}
+                            </ul>
                           </div>
-                        ) : (
-                          <p className="text-xs text-fg-2">No accepted ship detections.</p>
                         )}
                       </div>
                     </>
                   )}
 
                   {uploadResult.naval_knowledge_candidates && uploadResult.naval_knowledge_candidates.length > 0 && (
-                    <div className={uploadResult.isTextOnly ? "" : "border-t border-line pt-2"}>
-                      <p className="text-xs text-fg-2 mb-1">Naval Knowledge Pack — Candidate Matches</p>
+                    <div className="rounded border border-line bg-bg-2/40 p-4">
+                      <p className="mb-1 text-xs text-fg-2">Naval Knowledge Pack: Candidate Matches</p>
                       {uploadResult.naval_knowledge_note && (
-                        <p className="text-2xs text-fg-2 italic mb-1">{uploadResult.naval_knowledge_note}</p>
+                        <p className="mb-1 text-2xs italic text-fg-2">{uploadResult.naval_knowledge_note}</p>
                       )}
-                      <ul className="text-xs text-fg-1 space-y-1">
+                      <ul className="space-y-1 text-xs text-fg-1">
                         {uploadResult.naval_knowledge_candidates.map((c: any, i: number) => (
                           <li key={i}>
                             <span className="font-bold text-fg-0">{c.class_name ?? "No match"}</span>
                             {c.confidence_pct != null && (
-                              <span className="text-accent-cyan"> — {c.confidence_pct}%</span>
+                              <span className="text-accent-cyan"> - {c.confidence_pct}%</span>
                             )}
                             {c.risk_level && (
                               <span className={`ml-2 font-bold ${riskColor[c.risk_level] ?? ""}`}>
@@ -595,7 +546,7 @@ export default function Signals() {
                               </span>
                             )}
                             {c.reasoning && c.reasoning.length > 0 && (
-                              <ul className="list-disc list-inside ml-3 text-fg-2">
+                              <ul className="ml-3 list-inside list-disc text-fg-2">
                                 {c.reasoning.map((r: string, j: number) => <li key={j}>{r}</li>)}
                               </ul>
                             )}
@@ -605,52 +556,7 @@ export default function Signals() {
                     </div>
                   )}
 
-                  {uploadResult.ship_identification && uploadResult.ship_identification.method !== "not_applicable" && (
-                    <div className="border-t border-line pt-2">
-                      <p className="text-xs text-fg-2 mb-1">Ship Identification</p>
-                      {uploadResult.ship_identification.matched ? (
-                        <p className="text-sm text-fg-0">
-                          <span className="font-bold">{uploadResult.ship_identification.ship_name}</span>
-                          {" "}({uploadResult.ship_identification.pennant}) — identified via hull pennant number
-                        </p>
-                      ) : (
-                        <div className="text-xs text-fg-1">
-                          <p className="italic text-fg-2 mb-1">Pennant number not legible — possible ships in this class:</p>
-                          <ul className="list-disc list-inside">
-                            {uploadResult.ship_identification.roster.map((s: any, i: number) => (
-                              <li key={i}>{s.name} ({s.pennant})</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {uploadResult.pennant_type_check?.checked && !uploadResult.pennant_type_check.consistent && (
-                    <div className="border-t border-line pt-2">
-                      <p className="text-xs text-red-400 font-bold mb-1">Possible Misclassification</p>
-                      <p className="text-xs text-fg-1">
-                        Pennant <span className="font-bold">{uploadResult.pennant_type_check.pennant}</span> denotes
-                        a <span className="font-bold">{uploadResult.pennant_type_check.ocr_implied_type}</span>, but the
-                        model predicted a <span className="font-bold">{uploadResult.pennant_type_check.predicted_class_type}</span>.
-                      </p>
-                    </div>
-                  )}
-
-                  {!uploadResult.isTextOnly && uploadResult.evidence_chain?.length > 0 && (
-                    <div className="border-t border-line pt-2">
-                      <p className="text-xs text-fg-2 mb-1">Evidence Chain</p>
-                      <ul className="text-xs text-fg-1 space-y-0.5">
-                        {uploadResult.evidence_chain.map((e: string, i: number) => (
-                          <li key={i} className="flex gap-1">
-                            <span className="text-accent-cyan">—</span> {e}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  <div className="mt-1">
+                  <div>
                     <button onClick={clearAll} className="text-xs text-accent-cyan hover:underline">
                       Start a new search
                     </button>
@@ -660,51 +566,6 @@ export default function Signals() {
             </div>
           )}
         </div>
-      </Panel>
-
-      <Panel
-        title="Signal Chunks (Live)"
-        noPad
-        right={
-          <div className="flex items-center gap-2">
-            <select value={src} onChange={(e) => setSrc(e.target.value as typeof src)} className="input">
-              <option value="ALL">All sources</option>
-              <option value="AIS">AIS</option>
-              <option value="RADAR">RADAR</option>
-              <option value="ACOUSTIC">ACOUSTIC</option>
-              <option value="OTHER">OTHER</option>
-            </select>
-            <div className="relative">
-              <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-fg-2" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by trace_id or vessel" className="input pl-7" />
-            </div>
-          </div>
-        }
-      >
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-left text-2xs uppercase tracking-[0.14em] text-fg-2">
-              <th className="px-4 py-2">Time (UTC)</th>
-              <th className="px-4 py-2">Trace ID</th>
-              <th className="px-4 py-2">Chunk</th>
-              <th className="px-4 py-2">Vessel</th>
-              <th className="px-4 py-2">Source</th>
-              <th className="px-4 py-2">Frequency</th>
-            </tr>
-          </thead>
-          <tbody className="font-mono">
-            {rows.map((s) => (
-              <tr key={s.chunk_id} className="border-t border-line/60 hover:bg-bg-2/40">
-                <td className="px-4 py-2 tabular-nums text-fg-1">{fmtUtc(s.ts_utc)}</td>
-                <td className="px-4 py-2 text-accent-cyan">{truncId(s.trace_id)}</td>
-                <td className="px-4 py-2 text-fg-1">{s.chunk_id}</td>
-                <td className="px-4 py-2 text-fg-0">{s.vessel_id ?? "—"}</td>
-                <td className="px-4 py-2 text-fg-1">{s.source}</td>
-                <td className="px-4 py-2 text-fg-1">{s.frequency_band ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       </Panel>
     </div>
   );
