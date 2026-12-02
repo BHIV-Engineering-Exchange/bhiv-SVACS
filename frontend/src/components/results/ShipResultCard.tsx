@@ -1,4 +1,6 @@
 import VesselViewer from "@/components/vessel3d/VesselViewer";
+import VesselSpecPanel from "@/components/vessel3d/VesselSpecPanel";
+import { resolveVesselModel } from "@/domain/vesselModels";
 
 // One detected vessel, shown in the same layout the page used for its single main result.
 // The fields risk_level, top_predictions and ocr_text are added to each ship by the backend.
@@ -14,6 +16,16 @@ export interface ShipResult {
   top_predictions?: Array<{ class: string; confidence: number }>;
   ship_identification?: any;
   pennant_type_check?: any;
+  class_specs?: {
+    class_name?: string;
+    vessel_names?: string[];
+    length_m?: number | null;
+    beam_m?: number | null;
+    draft_m?: number | null;
+    height_m?: number | null;
+    displacement_tons?: number | null;
+    verified?: boolean;
+  } | null;
 }
 
 interface ShipResultCardProps {
@@ -46,6 +58,8 @@ export default function ShipResultCard({
   const id = ship.ship_identification;
   const check = ship.pennant_type_check;
   const box = ship.bounding_box;
+  const specs = ship.class_specs ?? null;
+  const approx = specs ? null : resolveVesselModel(ship.label);
 
   return (
     <div className="flex flex-col gap-3 rounded border border-line bg-bg-2/40 p-4 text-sm sm:flex-row">
@@ -147,7 +161,25 @@ export default function ShipResultCard({
           </button>
           {show3d && (
             <div className="mt-2">
-              <VesselViewer vesselClass={ship.label} />
+              <VesselViewer
+                vesselClass={ship.label}
+                dimensions={{
+                  lengthM: specs ? specs.length_m : approx?.lengthM,
+                  beamM: specs ? specs.beam_m : approx?.beamM,
+                  heightM: specs ? specs.height_m : null,
+                }}
+              />
+              <VesselSpecPanel
+                className={ship.label}
+                shipName={id?.matched ? id.ship_name : null}
+                lengthM={specs ? specs.length_m : approx?.lengthM}
+                beamM={specs ? specs.beam_m : approx?.beamM}
+                heightM={specs ? specs.height_m : null}
+                draftM={specs ? specs.draft_m : null}
+                displacementTons={specs ? specs.displacement_tons : null}
+                source={specs ? "pack" : "approx"}
+                verified={specs?.verified}
+              />
             </div>
           )}
         </div>

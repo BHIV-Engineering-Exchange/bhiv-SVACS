@@ -34,19 +34,25 @@ If the script stops, it prints the reason in red. Fix that and run it again; it 
 
 ## 4. Start the system
 
-Run:
+Desktop icons (recommended for the demo): run once from the project folder:
+
+   powershell -ExecutionPolicy Bypass -File .\create_desktop_shortcuts.ps1
+
+This puts three items on the desktop: "Open SVACS" (starts everything and opens the website by itself), "Stop SVACS" (closes everything) and a short read-me note. If the icons are created for one Windows account only, run the script again while logged in as the other account.
+
+Without icons, run:
 
    powershell -ExecutionPolicy Bypass -File .\start_demo.ps1
 
-Two PowerShell windows open (backend and frontend) and the browser opens http://localhost:5173. To stop everything, close the two windows.
+Two minimized PowerShell windows start (backend and frontend) and the browser opens http://localhost:5173 once the site is ready. Running it again while SVACS is already running only opens the browser. To stop everything, use the Stop SVACS icon, or run stop_demo.ps1, or close the two windows.
 
-The first image takes noticeably longer (about 20 to 30 seconds) because the models load on demand. Later images are faster.
+The first image takes noticeably longer because the models load on demand into memory and run on the processor. It was about 20 to 30 seconds on the development laptop and about 2 to 3 minutes on the office laptop. Later images are faster.
 
 ## 5. Check that it works
 
 1. Open the Signals page (the default page).
 2. Choose Upload Vessel Image and select a ship photograph, then press Analyze.
-3. Expected result: a vessel class with a confidence, an explanation, a detected-ships panel with a crop, a ship identification list, and under it a rotating 3D reference model.
+3. Expected result: one result card per detected vessel (crop, ship type, confidence, top predictions, risk level, OCR text, ship identification). Each card has a Show 3D reference model toggle. The model rotates, has red dimension lines for length and width (and height, when the knowledge pack has it), and a panel below it with the name, length, width, height, draught and displacement.
 4. Test offline: turn Wi-Fi off and repeat steps 2 and 3. The result should be the same. The only expected warning is in the backend window: Stage 7 (bucket write) FAILED (non-fatal): HTTP 503.
 
 ## 6. If the laptop has no internet
@@ -70,7 +76,7 @@ Copy the resulting wheelhouse folder next to setup_first_time.ps1. The script de
 2. Samachar is not connected. Image analysis runs entirely in the local backend.
 3. The 3D model is a representative generic hull for the identified class, not an exact model of the photographed ship. It is always labelled that way on screen.
 4. Thermal and low-light images may not locate a vessel. In that case the system classifies the whole frame and marks the result as less reliable. This is expected behaviour.
-5. The ship dimensions behind the 3D models are approximate and must be checked against the knowledge pack before being quoted.
+5. The dimensions shown with the 3D model come from the knowledge pack (backend/maritime_knowledge), whose entries are marked unverified pending domain review. The pack has no height values yet, so Height shows Not available. To add one, add a height_m field (in metres, with a source) to the class entry in indian_naval_knowledge_pack.json; it then appears on screen with no code change. Classes not in the pack use approximate values and say so on screen.
 
 ## 9. Troubleshooting
 

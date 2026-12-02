@@ -5,9 +5,138 @@ import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { resolveVesselModel } from "@/domain/vesselModels";
 import { buildProceduralVessel, disposeObject, MODEL_LENGTH } from "./buildVessel";
 
+export interface VesselDimensions {
+  lengthM?: number | null;
+  beamM?: number | null;
+  heightM?: number | null;
+}
+
 interface VesselViewerProps {
   vesselClass: string | null | undefined;
   height?: number;
+  // Dimensions drawn on the model. Values not given fall back to the approximate class values
+  // in domain/vesselModels.ts. The height line is drawn only when heightM is given.
+  dimensions?: VesselDimensions;
+}
+
+const DIM_COLOUR = 0xff4d4d;
+
+function formatMetres(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return `${rounded} m`;
+}
+
+// A text label that always faces the camera and is drawn on top of the model.
+function makeLabel(text: string): THREE.Sprite {
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 120;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "rgba(10, 20, 26, 0.88)";
+    ctx.strokeStyle = "#ff4d4d";
+    ctx.lineWidth = 4;
+    const r = 18;
+    ctx.beginPath();
+    ctx.moveTo(r, 4);
+    ctx.lineTo(canvas.width - r, 4);
+    ctx.quadraticCurveTo(canvas.width - 4, 4, canvas.width - 4, r);
+    ctx.lineTo(canvas.width - 4, canvas.height - r);
+    ctx.quadraticCurveTo(canvas.width - 4, canvas.height - 4, canvas.width - r, canvas.height - 4);
+    ctx.lineTo(r, canvas.height - 4);
+    ctx.quadraticCurveTo(4, canvas.height - 4, 4, canvas.height - r);
+    ctx.lineTo(4, r);
+    ctx.quadraticCurveTo(4, 4, r, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 58px monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 3);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false }),
+  );
+  sprite.scale.set(2.1, 0.79, 1);
+  sprite.renderOrder = 1000;
+  return sprite;
+}
+
+// A thin solid bar between two points, drawn on top of the model.
+function makeBar(a: THREE.Vector3, b: THREE.Vector3): THREE.Mesh {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const length = Math.max(dir.length(), 0.0001);
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.022, 0.022, length, 6),
+    new THREE.MeshBasicMaterial({ color: DIM_COLOUR, depthTest: false, depthWrite: false, transparent: true }),
+  );
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  mesh.renderOrder = 999;
+  return mesh;
+}
+
+// Draws the length (along the hull), the width (across the stern) and, when known, the height
+// as red dimension lines with a label on each, around the model.
+function buildDimensionAnnotations(model: THREE.Object3D, dims: Required<{ [K in keyof VesselDimensions]: number | null }>): THREE.Group {
+  const group = new THREE.Group();
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const y0 = 0.06;
+  const tick = 0.22;
+
+  if (dims.lengthM) {
+    const z = box.max.z + 0.4;
+    const a = new THREE.Vector3(box.min.x, y0, z);
+    const b = new THREE.Vector3(box.max.x, y0, z);
+    group.add(makeBar(a, b));
+    group.add(makeBar(new THREE.Vector3(a.x, y0, z - tick), new THREE.Vector3(a.x, y0, z + tick)));
+    group.add(makeBar(new THREE.Vector3(b.x, y0, z - tick), new THREE.Vector3(b.x, y0, z + tick)));
+    const label = makeLabel(formatMetres(dims.lengthM));
+    label.position.set((a.x + b.x) / 2, y0 + 0.55, z);
+    group.add(label);
+  }
+
+  if (dims.beamM) {
+    const x = box.min.x - 0.4;
+    const a = new THREE.Vector3(x, y0, box.min.z);
+    const b = new THREE.Vector3(x, y0, box.max.z);
+    group.add(makeBar(a, b));
+    group.add(makeBar(new THREE.Vector3(x - tick, y0, a.z), new THREE.Vector3(x + tick, y0, a.z)));
+    group.add(makeBar(new THREE.Vector3(x - tick, y0, b.z), new THREE.Vector3(x + tick, y0, b.z)));
+    const label = makeLabel(formatMetres(dims.beamM));
+    label.position.set(x - 0.3, y0 + 0.55, (a.z + b.z) / 2);
+    group.add(label);
+  }
+
+  if (dims.heightM) {
+    const x = box.max.x + 0.4;
+    const z = box.max.z;
+    const a = new THREE.Vector3(x, 0, z);
+    const b = new THREE.Vector3(x, box.max.y, z);
+    group.add(makeBar(a, b));
+    group.add(makeBar(new THREE.Vector3(x - tick, a.y, z), new THREE.Vector3(x + tick, a.y, z)));
+    group.add(makeBar(new THREE.Vector3(x - tick, b.y, z), new THREE.Vector3(x + tick, b.y, z)));
+    const label = makeLabel(formatMetres(dims.heightM));
+    label.position.set(x, (a.y + b.y) / 2, z + 0.3);
+    group.add(label);
+  }
+
+  return group;
+}
+
+function disposeDimensionAnnotations(group: THREE.Object3D) {
+  group.traverse((child) => {
+    const sprite = child as THREE.Sprite;
+    if (sprite.isSprite) {
+      const mat = sprite.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+    }
+  });
+  disposeObject(group);
 }
 
 // Fits a loaded OBJ model to the same scale and orientation as the generic hulls:
@@ -36,12 +165,16 @@ function normaliseLoadedModel(obj: THREE.Object3D): THREE.Group {
   return root;
 }
 
-export default function VesselViewer({ vesselClass, height = 300 }: VesselViewerProps) {
+export default function VesselViewer({ vesselClass, height = 300, dimensions }: VesselViewerProps) {
   const mountRef = useRef<HTMLDivElement>(null);
   const spec = resolveVesselModel(vesselClass);
   const [failed, setFailed] = useState(false);
   const [usingAsset, setUsingAsset] = useState(false);
   const specKey = spec?.key ?? null;
+  const lengthM = dimensions?.lengthM ?? spec?.lengthM ?? null;
+  const beamM = dimensions?.beamM ?? spec?.beamM ?? null;
+  const heightM = dimensions?.heightM ?? null;
+  const dimKey = `${lengthM}|${beamM}|${heightM}`;
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -65,14 +198,18 @@ export default function VesselViewer({ vesselClass, height = 300 }: VesselViewer
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(35, width() / height, 0.1, 200);
-    camera.position.set(MODEL_LENGTH * 0.72, MODEL_LENGTH * 0.34, MODEL_LENGTH * 0.72);
+    camera.position.set(MODEL_LENGTH * 0.86, MODEL_LENGTH * 0.38, MODEL_LENGTH * 0.86);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.autoRotate = true;
     controls.autoRotateSpeed = 1.2;
-    controls.minDistance = MODEL_LENGTH * 0.5;
-    controls.maxDistance = MODEL_LENGTH * 3;
+    // Zoom range: the default camera sits about 1.3 model lengths away. Keeping the range narrow
+    // and the scroll step small gives a smooth in-between instead of jumping from tiny to huge.
+    controls.minDistance = MODEL_LENGTH * 0.9;
+    controls.maxDistance = MODEL_LENGTH * 1.7;
+    controls.zoomSpeed = 0.5;
+    controls.enablePan = false;
     controls.maxPolarAngle = Math.PI * 0.55;
 
     scene.add(new THREE.HemisphereLight(0xdfeaf5, 0x1b2a36, 0.9));
@@ -95,6 +232,17 @@ export default function VesselViewer({ vesselClass, height = 300 }: VesselViewer
     let model: THREE.Object3D = buildProceduralVessel(spec);
     scene.add(model);
 
+    let dimGroup: THREE.Group | null = null;
+    const refreshDimensions = () => {
+      if (dimGroup) {
+        scene.remove(dimGroup);
+        disposeDimensionAnnotations(dimGroup);
+      }
+      dimGroup = buildDimensionAnnotations(model, { lengthM, beamM, heightM });
+      scene.add(dimGroup);
+    };
+    refreshDimensions();
+
     let cancelled = false;
     if (spec.modelUrl) {
       new OBJLoader().load(
@@ -116,6 +264,7 @@ export default function VesselViewer({ vesselClass, height = 300 }: VesselViewer
           disposeObject(model);
           model = normaliseLoadedModel(obj);
           scene.add(model);
+          refreshDimensions();
           setUsingAsset(true);
         },
         undefined,
@@ -145,13 +294,18 @@ export default function VesselViewer({ vesselClass, height = 300 }: VesselViewer
       cancelAnimationFrame(frame);
       observer.disconnect();
       controls.dispose();
+      if (dimGroup) {
+        scene.remove(dimGroup);
+        disposeDimensionAnnotations(dimGroup);
+        dimGroup = null;
+      }
       disposeObject(scene);
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
     };
     // The model is rebuilt only when the resolved class changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [specKey, height]);
+  }, [specKey, height, dimKey]);
 
   if (!spec) {
     return (
@@ -181,7 +335,7 @@ export default function VesselViewer({ vesselClass, height = 300 }: VesselViewer
         {usingAsset
           ? `Reference model file${spec.modelCredit ? ` (${spec.modelCredit})` : ""} for ${spec.label}.`
           : `Representative model: a generic ${spec.category} hull proportioned to about ${spec.lengthM} m by ${spec.beamM} m.`}{" "}
-        It is not an exact 3D reconstruction of the photographed vessel. Drag to rotate, scroll to zoom.
+        The red lines show the vessel dimensions. It is not an exact 3D reconstruction of the photographed vessel. Drag to rotate, scroll to zoom.
       </p>
     </div>
   );

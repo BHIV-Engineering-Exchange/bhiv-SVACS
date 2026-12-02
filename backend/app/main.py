@@ -64,6 +64,28 @@ def get_risk_level(vessel_class: str) -> str:
     return "MEDIUM"
 
 
+def get_class_specs(vessel_class: str):
+    """Dimensions for a vessel class from the knowledge pack, or None if the class is not in it.
+    height_m is returned only if the pack has that field for the class."""
+    try:
+        for entry in load_knowledge_pack():
+            if entry.get("class_name") == vessel_class:
+                status = str(entry.get("validation_status", ""))
+                return {
+                    "class_name": entry.get("class_name"),
+                    "vessel_names": entry.get("vessel_names", []),
+                    "length_m": entry.get("length_m"),
+                    "beam_m": entry.get("beam_m"),
+                    "draft_m": entry.get("draft_m"),
+                    "height_m": entry.get("height_m"),
+                    "displacement_tons": entry.get("displacement_tons"),
+                    "verified": not status.lower().startswith("unverified"),
+                }
+    except Exception:
+        pass
+    return None
+
+
 def ocr_text_for_detection(ocr_results, detection_box, pad_ratio=0.15):
     """Returns only the OCR text whose bounding box center falls inside
     the given detection's own box (with a small padding tolerance),
@@ -445,6 +467,7 @@ async def upload_image(
                 ship_crops[i]["ship_identification"] = det_ship_id
                 ship_crops[i]["pennant_type_check"] = det_pennant_check
                 ship_crops[i]["risk_level"] = get_risk_level(det.label)
+                ship_crops[i]["class_specs"] = get_class_specs(det.label)
                 ship_crops[i]["ocr_text"] = det_ocr_text
                 ship_crops[i]["top_predictions"] = [
                     {"class": p.class_name, "confidence": p.confidence}
