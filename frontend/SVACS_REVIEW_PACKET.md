@@ -54,7 +54,7 @@ intelligence_explainer.py — plain-English explanation
 | Mock ingestion server | Nupur | `http://localhost:8000` | Local |
 | NICAI | Ankita | `https://dumping-jingle-daylight.ngrok-free.dev/nicai/classify` | ngrok (changes) |
 | State Engine | Raj | `http://localhost:9000/ingest/intelligence` + ngrok | ngrok (changes) |
-| Bucket | Soham/Siddhesh | `https://bhiv-bucket.onrender.com` | Render (stable) |
+| Bucket | Soham/Siddhesh | `http://163.128.209.18:8012` (set by BUCKET_BASE_URL) | Bucket VM |
 
 **Important:** Ankita and Raj use ngrok — always confirm their current URL before running the pipeline. Send them a message and wait for confirmation.
 
@@ -140,7 +140,7 @@ python incident_timeline_builder.py --export
 |---|---|
 | NICAI ngrok drops | `intelligence: NICAI not connected` in output |
 | Raj ngrok drops | `state: not connected` in output |
-| Bucket Render cold-start | Perception write fails, retried automatically |
+| Bucket unreachable | Bucket write fails, logged as non-fatal, pipeline continues |
 | Submarine at 33Hz | `unknown` + `anomaly_flag=True` + CRITICAL — correct safe-fail |
 | Unknown vessel type input | `ValueError` from signal_generator.py |
 
@@ -149,7 +149,7 @@ python incident_timeline_builder.py --export
 ## FAQ
 
 **Q: How do I contact teammates for the pipeline run?**
-A: Message Ankita (NICAI) and Raj (State Engine) to start their servers. Wait for URL confirmation. Bucket (Soham/Render) is always on.
+A: Message Ankita (NICAI) and Raj (State Engine) to start their servers. Wait for URL confirmation. Bucket runs on the VM (Soham).
 
 **Q: What is the most critical gap?**
 A: All signals are synthetic. No real hydrophone data. For a production/review deployment this is the first question asked.

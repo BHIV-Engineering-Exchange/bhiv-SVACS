@@ -18,7 +18,7 @@ Establish factual ground truth about what data exists in SVACS, what the system 
 |---|---|---|---|---|
 | Signal generation | Runtime (in-memory) | `services/data_layer/` | LIVE | Generates vessel acoustic signals |
 | Pipeline logs | JSONL flat files | `services/data_layer/*.jsonl` | LIVE | Full pipeline audit trail |
-| Bucket (artifact storage) | REST API — Render | `https://bhiv-bucket.onrender.com` | LIVE | Append-only artifact chain |
+| Bucket (artifact storage) | REST API — Bucket VM | `http://163.128.209.18:8012` (set by BUCKET_BASE_URL) | LIVE (health status: degraded) | Append-only artifact chain |
 | Execution observability | JSONL | `execution_observability.jsonl` | LIVE | Unified pipeline event log |
 | Incident timelines | JSONL | `incident_timelines.jsonl` | LIVE | UI-ready timeline exports |
 
@@ -76,7 +76,7 @@ Ankita confirmed NICAI now has:
 | FFT + perception | Nupur | `numpy.fft.rfft` | LIVE | 21/05/2026 |
 | NICAI intelligence | Ankita | FastAPI + ngrok | LIVE | 21/05/2026 |
 | State Engine | Raj Prajapati | FastAPI + ngrok | LIVE | 21/05/2026 |
-| Bucket storage | Soham/Siddhesh | Render hosted | LIVE | 21/05/2026 |
+| Bucket storage | Soham/Siddhesh | Bucket VM | LIVE (health status: degraded) | 05/12/2026 |
 | Replay engine | Nupur | Python log reader | LIVE | 09/05/2026 |
 | Observability | Nupur | Python JSONL logger | LIVE | 15/05/2026 |
 
@@ -103,7 +103,7 @@ Ankita confirmed NICAI now has:
 | # | Finding | Severity | Evidence |
 |---|---|---|---|
 | FIND-001 | Submarine at 33Hz boundary → classifies as `unknown` |  Medium | 5-trace proof + noisy scenarios. Expected behavior — documented |
-| FIND-002 | Bucket Render cold-start causes occasional perception write timeouts | Medium | Pipeline run logs — intelligence/state writes succeed consistently |
+| FIND-002 | Earlier Render cold-start timeouts no longer apply; the Bucket now runs on the VM and SVACS writes are non-fatal | Medium | Pipeline run logs — intelligence/state writes succeed consistently |
 | FIND-003 | Ankita's NICAI schema has additional fields not in SVACS output | Medium | Ankita's direct reply — NICAI enriches on its side, no schema change needed |
 | FIND-004 | No real AIS coordinates — all geo data simulated | Medium | geo_event_schema.json note, Ankita confirmed gap |
 | FIND-005 | NICAI and Raj servers are ngrok-based — not always on | Medium | Multiple runs across days — coordination required |

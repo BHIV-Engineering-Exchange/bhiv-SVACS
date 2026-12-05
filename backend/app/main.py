@@ -154,19 +154,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Allow the local Vite app and deployed Render frontend to call this API.
+# Allow the local Vite app and any extra origins listed in the
+# CORS_ALLOWED_ORIGINS environment variable (comma separated).
+import os as _os
+
+_cors_origins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "http://localhost:4173",
+    "http://localhost:5174",
+] + [
+    o.strip()
+    for o in _os.getenv("CORS_ALLOWED_ORIGINS", "").split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:3000",
-        "http://localhost:4173",
-        "http://localhost:5174",
-        "https://bhiv-svacs-1.onrender.com",
-        "https://bhiv-svacs.onrender.com",
-        "https://svacs-backend.onrender.com",
-    ],
-    allow_origin_regex=r"https://.*\.onrender\.com",
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
