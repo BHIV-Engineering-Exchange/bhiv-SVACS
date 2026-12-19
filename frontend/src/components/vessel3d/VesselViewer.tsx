@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { resolveVesselModel } from "@/domain/vesselModels";
 import { buildProceduralVessel, disposeObject, MODEL_LENGTH } from "./buildVessel";
 
@@ -58,25 +60,22 @@ function makeLabel(text: string): THREE.Sprite {
   }
   const texture = new THREE.CanvasTexture(canvas);
   const sprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false }),
+    new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false, sizeAttenuation: false }),
   );
-  sprite.scale.set(2.1, 0.79, 1);
+  // Constant size on screen (sizeAttenuation is off), so labels stay small when zoomed in.
+  sprite.scale.set(0.155, 0.058, 1);
   sprite.renderOrder = 1000;
   return sprite;
 }
 
-// A thin solid bar between two points, drawn on top of the model.
-function makeBar(a: THREE.Vector3, b: THREE.Vector3): THREE.Mesh {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const length = Math.max(dir.length(), 0.0001);
-  const mesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.022, 0.022, length, 6),
-    new THREE.MeshBasicMaterial({ color: DIM_COLOUR, depthTest: false, depthWrite: false, transparent: true }),
+// A fine one-pixel line between two points, drawn on top of the model.
+function makeBar(a: THREE.Vector3, b: THREE.Vector3): THREE.Line {
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([a, b]),
+    new THREE.LineBasicMaterial({ color: DIM_COLOUR, depthTest: false, depthWrite: false }),
   );
-  mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-  mesh.renderOrder = 999;
-  return mesh;
+  line.renderOrder = 999;
+  return line;
 }
 
 // Draws the length (along the hull), the width (across the stern) and, when known, the height
@@ -128,6 +127,19 @@ function buildDimensionAnnotations(model: THREE.Object3D, dims: Required<{ [K in
   return group;
 }
 
+// Frees the textures of a loaded model file (disposeObject frees only geometry and materials).
+function disposeModelTextures(obj: THREE.Object3D) {
+  obj.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+    for (const mat of mats) {
+      for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
+        if (value && (value as THREE.Texture).isTexture) (value as THREE.Texture).dispose();
+      }
+    }
+  });
+}
+
 function disposeDimensionAnnotations(group: THREE.Object3D) {
   group.traverse((child) => {
     const sprite = child as THREE.Sprite;
@@ -141,13 +153,17 @@ function disposeDimensionAnnotations(group: THREE.Object3D) {
 
 // Fits a loaded OBJ model to the same scale and orientation as the generic hulls:
 // length MODEL_LENGTH along +x, waterline at y = 0.
-function normaliseLoadedModel(obj: THREE.Object3D): THREE.Group {
+function normaliseLoadedModel(obj: THREE.Object3D, flip = false): THREE.Group {
   const box = new THREE.Box3().setFromObject(obj);
   const size = box.getSize(new THREE.Vector3());
   const wrapper = new THREE.Group();
   wrapper.add(obj);
   if (size.z > size.x) {
     wrapper.rotation.y = Math.PI / 2;
+    wrapper.updateMatrixWorld(true);
+  }
+  if (flip) {
+    wrapper.rotation.y += Math.PI;
     wrapper.updateMatrixWorld(true);
   }
   const fitted = new THREE.Box3().setFromObject(wrapper);
@@ -244,11 +260,18 @@ export default function VesselViewer({ vesselClass, height = 300, dimensions }: 
     refreshDimensions();
 
     let cancelled = false;
+    let pmrem: THREE.PMREMGenerator | null = null;
+    let envTexture: THREE.Texture | null = null;
     if (spec.modelUrl) {
-      new OBJLoader().load(
-        spec.modelUrl,
-        (obj) => {
-          if (cancelled) return;
+      const isGltf = /\.(glb|gltf)$/i.test(spec.modelUrl);
+      const onLoaded = (obj: THREE.Object3D) => {
+        if (cancelled) return;
+        if (isGltf) {
+          // Keep the file's own materials and textures; give them light to reflect.
+          pmrem = new THREE.PMREMGenerator(renderer);
+          envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+          scene.environment = envTexture;
+        } else {
           obj.traverse((child) => {
             const mesh = child as THREE.Mesh;
             if (mesh.isMesh) {
@@ -260,18 +283,22 @@ export default function VesselViewer({ vesselClass, height = 300, dimensions }: 
               });
             }
           });
-          scene.remove(model);
-          disposeObject(model);
-          model = normaliseLoadedModel(obj);
-          scene.add(model);
-          refreshDimensions();
-          setUsingAsset(true);
-        },
-        undefined,
-        () => {
-          // The file is missing or invalid: keep the generic hull.
-        },
-      );
+        }
+        scene.remove(model);
+        disposeObject(model);
+        model = normaliseLoadedModel(obj, spec.modelFlip === true);
+        scene.add(model);
+        refreshDimensions();
+        setUsingAsset(true);
+      };
+      const onError = () => {
+        // The file is missing or invalid: keep the generic hull.
+      };
+      if (isGltf) {
+        new GLTFLoader().load(spec.modelUrl, (gltf) => onLoaded(gltf.scene), undefined, onError);
+      } else {
+        new OBJLoader().load(spec.modelUrl, onLoaded, undefined, onError);
+      }
     }
 
     let frame = 0;
@@ -299,7 +326,10 @@ export default function VesselViewer({ vesselClass, height = 300, dimensions }: 
         disposeDimensionAnnotations(dimGroup);
         dimGroup = null;
       }
+      disposeModelTextures(scene);
       disposeObject(scene);
+      envTexture?.dispose();
+      pmrem?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
     };

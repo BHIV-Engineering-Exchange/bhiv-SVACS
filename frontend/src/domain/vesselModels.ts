@@ -26,8 +26,11 @@ export interface VesselModelSpec {
   // Carriers only: the hull is narrower than the flight deck, beamM is the flight deck width.
   hump?: boolean; // Submarines only: missile compartment behind the sail.
   skiJump?: boolean; // Carriers only.
+  // A 3D model file for this class, for example "/models/kolkata.glb" (GLB, GLTF or OBJ), placed
+  // under frontend/public/models. Record its source and licence in docs/3D_MODEL_GUIDE.md.
   modelUrl?: string;
-  modelCredit?: string;
+  modelCredit?: string; // Shown under the viewer, for example "model by <author>, CC BY 4.0".
+  modelFlip?: boolean; // Turn the loaded model 180 degrees if its bow points the wrong way.
 }
 
 const SPECS: VesselModelSpec[] = [
